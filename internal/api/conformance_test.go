@@ -415,17 +415,25 @@ func TestSameClusterOwnerReclaim(t *testing.T) {
 	eachStack(t, func(t *testing.T, e *env) {
 		e.mustRegister("vmnet", "A", reg24)
 		_, a, _ := e.allocate("vmnet", "A", map[string]any{"workload_id": "pod-old", "owner": "ns/claim"})
-		for name, body := range map[string]map[string]any{
-			"with requested_ips": {"workload_id": "pod-new", "owner": "ns/claim", "requested_ips": []string{a.IPs[0]}},
-			"without":            {"workload_id": "pod-new2", "owner": "ns/claim"},
+		// Ordered, not a map: each reclaim renames the holding reference, so the
+		// last case decides which workload_id ends up holding the IP. Map
+		// iteration order is randomised, which would make the final assertion
+		// below pass or fail depending on the run.
+		for _, tc := range []struct {
+			name string
+			body map[string]any
+		}{
+			{"with requested_ips", map[string]any{"workload_id": "pod-new", "owner": "ns/claim", "requested_ips": []string{a.IPs[0]}}},
+			{"without", map[string]any{"workload_id": "pod-new2", "owner": "ns/claim"}},
 		} {
-			t.Run(name, func(t *testing.T) {
-				r, got, _ := e.allocate("vmnet", "A", body)
-				if r.StatusCode != 200 || got.IPs[0] != a.IPs[0] || got.WorkloadID != body["workload_id"] {
+			t.Run(tc.name, func(t *testing.T) {
+				r, got, _ := e.allocate("vmnet", "A", tc.body)
+				if r.StatusCode != 200 || got.IPs[0] != a.IPs[0] || got.WorkloadID != tc.body["workload_id"] {
 					t.Fatalf("reclaim = %d %+v", r.StatusCode, got)
 				}
 			})
 		}
+		// "without" ran last, so pod-new2 now holds the IP.
 		// old workload ids no longer hold the IP; releasing them is a no-op.
 		if r := e.release("vmnet", "A", "pod-old"); r.StatusCode != 204 {
 			t.Fatal(r.StatusCode)
