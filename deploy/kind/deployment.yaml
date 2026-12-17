@@ -1,0 +1,42 @@
+# Single-replica PoC deployment. State lives in SQLite on an emptyDir, so it is
+# lost when the pod is rescheduled; use a PVC for anything longer-lived.
+# Auth is the DEV header authenticator (X-Cluster-Identity); there is no mTLS in v1.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: atlas-ipam
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: atlas-ipam
+  template:
+    metadata:
+      labels:
+        app: atlas-ipam
+    spec:
+      containers:
+        - name: ipam-server
+          image: atlas-ipam:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - -listen=:9500
+            - -db=/data/ipam.db
+            - -auth=header
+          ports:
+            - containerPort: 9500
+              name: http
+          readinessProbe:
+            tcpSocket:
+              port: http
+          livenessProbe:
+            tcpSocket:
+              port: http
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}

@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: atlas-ipam
+spec:
+  selector:
+    app: atlas-ipam
+  ports:
+    - name: http
+      port: 9500
+      targetPort: http
