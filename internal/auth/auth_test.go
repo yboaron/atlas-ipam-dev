@@ -43,7 +43,9 @@ func TestAuthenticators(t *testing.T) {
 }
 
 func TestNewFailsClosed(t *testing.T) {
-	for _, mode := range []string{"", "none", "mtls"} {
+	// "none" is handled by the caller, not here: New must not invent an
+	// authenticator for a mode it does not know.
+	for _, mode := range []string{"", "none", "bogus"} {
 		if a, err := New(mode, "", ""); err == nil || a != nil || !errors.Is(err, ErrNotConfigured) && mode == "" {
 			t.Fatalf("mode %q: want error, got %v %v", mode, a, err)
 		}
@@ -53,5 +55,8 @@ func TestNewFailsClosed(t *testing.T) {
 	}
 	if a, err := New("header", "", ""); err != nil || a == nil {
 		t.Fatal(err)
+	}
+	if a, err := New("mtls", "", ""); err != nil || a == nil {
+		t.Fatalf("mtls must be a usable mode: %v %v", a, err)
 	}
 }

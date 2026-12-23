@@ -28,13 +28,18 @@ not be edited. When prose and OpenAPI disagree, the OpenAPI wins.
 - **Concurrency**: all mutating operations run under one mutex in
   `internal/service`, and the store additionally enforces unique
   `(network, ip)` and `(network, cluster, workload_id)`.
-- **Authentication (no mTLS in v1)**: `internal/auth.Authenticator` returns the
-  caller's cluster identity. Dev implementations: `Header` (default header
-  `X-Cluster-Identity`) and `Static`. A `{cluster}` path value that differs from
-  the identity is rejected with 403. It fails closed: the server refuses to
-  start with no authenticator, and a failed authentication yields 403 (the
-  OpenAPI defines no 401). `-auth=none` must be requested explicitly.
-  `GET /v1/status` requires an identity but not a matching cluster.
+- **Authentication**: `internal/auth.Authenticator` returns the caller's
+  cluster identity. `MTLS` is the production implementation and takes the
+  identity from the client certificate's Common Name, which the handshake has
+  verified against `-tls-client-ca`; `RequireAndVerifyClientCert` is what makes
+  the CN trustworthy, so the client CA is required, not optional. Dev
+  implementations: `Header` (default header `X-Cluster-Identity`) and `Static`.
+  A `{cluster}` path value that differs from the identity is rejected with 403.
+  It fails closed: the server refuses to start with no authenticator, and a
+  failed authentication yields 403 (the OpenAPI defines no 401). `-auth=none`
+  must be requested explicitly. `GET /v1/status` requires an identity but not a
+  matching cluster. Server and client certificates are both re-read on change,
+  so rotation needs no restart on either side.
 
 ## Behaviour notes
 

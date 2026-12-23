@@ -14,7 +14,7 @@ Layout:
 | `internal/service` | business rules tying allocator and store together |
 | `internal/allocator` | `Allocator` interface; go-ipam and simple implementations |
 | `internal/store` | `Store` interface; SQLite and in-memory implementations |
-| `internal/auth` | `Authenticator` interface; header and static dev implementations |
+| `internal/auth` | `Authenticator` interface; mTLS (production) plus header and static dev implementations |
 
 ## Build, test, run
 
@@ -25,11 +25,31 @@ bin/ipam-server -listen :9500 -db /tmp/ipam.db
 ```
 
 Flags: `-store sqlite|memory`, `-db PATH`, `-allocator goipam|simple`,
-`-auth header|static|none`, `-auth-header NAME`, `-auth-static-cluster ID`,
-`-retry-after 5s`. There is no mTLS in v1. The default `header` authenticator
-trusts `X-Cluster-Identity` (development only) and the `{cluster}` in the path
-must equal it, otherwise the request gets 403. The server refuses to start with
-an unknown or empty auth mode.
+`-auth mtls|header|static|none`, `-auth-header NAME`,
+`-auth-static-cluster ID`, `-tls-cert PATH`, `-tls-key PATH`,
+`-tls-client-ca PATH`, `-retry-after 5s`.
+
+Whatever the mode, the `{cluster}` in the path must equal the authenticated
+identity or the request gets 403, and the server refuses to start with an
+unknown or empty auth mode.
+
+`-auth mtls` is the production mode: the identity is the client certificate's
+Common Name, and the server serves HTTPS with
+`RequireAndVerifyClientCert` against `-tls-client-ca`. That CA is what makes
+the identity trustworthy — without it any caller could present a self-signed
+certificate naming any cluster — so it is required rather than optional. The
+server certificate is re-read when the files change, so an issuer can rotate
+it without a restart.
+
+```sh
+bin/ipam-server -listen :9500 -auth mtls \
+  -tls-cert /etc/atlas/tls/tls.crt \
+  -tls-key /etc/atlas/tls/tls.key \
+  -tls-client-ca /etc/atlas/tls/client-ca.crt
+```
+
+The default `header` authenticator trusts `X-Cluster-Identity` and is
+development only: anyone who can reach the server can claim any identity.
 
 ## curl examples
 

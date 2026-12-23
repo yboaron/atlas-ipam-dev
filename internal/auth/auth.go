@@ -1,8 +1,9 @@
 // Package auth identifies the calling cluster of an HTTP request.
 //
-// v1 deliberately has no mTLS. The Authenticator interface is the seam where a
-// certificate based implementation will plug in later. Everything here fails
-// closed: no credential, no identity.
+// MTLS is the production implementation: the identity is the client
+// certificate's Common Name, already verified against the configured client CA
+// by the TLS handshake. Header and Static remain development conveniences.
+// Everything here fails closed: no credential, no identity.
 package auth
 
 import (
@@ -55,6 +56,31 @@ func (h Header) Authenticate(r *http.Request) (string, error) {
 	return id, nil
 }
 
+// MTLS takes the cluster identity from the client certificate's Common Name.
+//
+// It reads only what the handshake already verified. The server must be
+// configured with tls.RequireAndVerifyClientCert and a client CA pool; this
+// type does no chain building of its own, so pointing it at a server that
+// merely requests a certificate would make any self-signed CN acceptable.
+// NewMTLSServerTLSConfig is the matching constructor and should be used with
+// it.
+type MTLS struct{}
+
+// Authenticate implements Authenticator.
+func (MTLS) Authenticate(r *http.Request) (string, error) {
+	if r.TLS == nil {
+		return "", fmt.Errorf("request did not arrive over TLS: %w", ErrUnauthenticated)
+	}
+	if len(r.TLS.PeerCertificates) == 0 {
+		return "", fmt.Errorf("client presented no certificate: %w", ErrUnauthenticated)
+	}
+	cn := strings.TrimSpace(r.TLS.PeerCertificates[0].Subject.CommonName)
+	if cn == "" {
+		return "", fmt.Errorf("client certificate has an empty Common Name: %w", ErrUnauthenticated)
+	}
+	return cn, nil
+}
+
 // Static maps every request to one configured cluster identity. DEV only.
 type Static struct{ Cluster string }
 
@@ -66,11 +92,13 @@ func (s Static) Authenticate(*http.Request) (string, error) {
 	return s.Cluster, nil
 }
 
-// New builds an Authenticator from a mode name: "header" or "static". Any other
-// mode, including the empty one, is an error so that a misconfiguration can
-// never degrade into "allow everything".
+// New builds an Authenticator from a mode name: "mtls", "header" or "static".
+// Any other mode, including the empty one, is an error so that a
+// misconfiguration can never degrade into "allow everything".
 func New(mode, headerName, staticCluster string) (Authenticator, error) {
 	switch mode {
+	case "mtls":
+		return MTLS{}, nil
 	case "header":
 		return Header{Name: headerName}, nil
 	case "static":
