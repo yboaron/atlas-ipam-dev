@@ -1,0 +1,24 @@
+# The stable address clients use. Only the leader is ever an endpoint,
+# because the readiness probe gates on /v1/status and a standby answers 503
+# to that too -- so this Service does the same job the haproxy in the kind
+# environment does.
+#
+# The port is named https and carries TLS end to end: the Service is layer
+# 4, so the client certificate reaches the pod intact. Terminating TLS in
+# front of this would discard it, and with it the caller's entire identity.
+apiVersion: v1
+kind: Service
+metadata:
+  name: atlas-ipam
+  annotations:
+    # OCP only: have the service CA operator issue and rotate the serving
+    # certificate the Deployment mounts. On other distributions, drop this
+    # and create the atlas-ipam-serving-cert Secret another way.
+    service.beta.openshift.io/serving-cert-secret-name: atlas-ipam-serving-cert
+spec:
+  selector:
+    app: atlas-ipam
+  ports:
+    - name: https
+      port: 9500
+      targetPort: https

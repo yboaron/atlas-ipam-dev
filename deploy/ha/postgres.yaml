@@ -1,0 +1,86 @@
+# The shared store. Both the allocations and the leader lease live here, and
+# they must be the same database: a lease in one database guarding writes to
+# another guarantees nothing.
+#
+# A single-instance StatefulSet, which is the PoC's honest level of ambition:
+# it makes the IPAM server replicas disposable, which is what the HA work was
+# about, but the database itself is still a single point of failure. A real
+# deployment wants a replicated PostgreSQL (an operator, or a managed
+# instance) and points -dsn at it; nothing in the server changes.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: atlas-ipam-db
+type: Opaque
+stringData:
+  # PoC credentials. Replace, or hand the server a -dsn from a secret your
+  # platform manages.
+  username: atlas
+  password: atlas
+  dsn: postgres://atlas:atlas@atlas-ipam-db:5432/atlas?sslmode=disable
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: atlas-ipam-db
+spec:
+  selector:
+    app: atlas-ipam-db
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: atlas-ipam-db
+spec:
+  serviceName: atlas-ipam-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: atlas-ipam-db
+  template:
+    metadata:
+      labels:
+        app: atlas-ipam-db
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_DB
+              value: atlas
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: atlas-ipam-db
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: atlas-ipam-db
+                  key: password
+            # The image refuses to initialise into a non-empty mount point,
+            # and a PVC arrives with lost+found in it.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "atlas", "-d", "atlas"]
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

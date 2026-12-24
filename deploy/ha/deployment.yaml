@@ -1,0 +1,139 @@
+# Highly available deployment: two replicas, one of which serves.
+#
+# The server is NOT stateless. Its allocator holds the free-address set in
+# memory, rebuilt by replaying the store at startup, so two replicas serving
+# at once would each hand out the next free address from their own copy.
+# -leader-election is therefore a correctness requirement, not a tuning
+# knob: exactly one replica may serve writes, and the other waits.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: atlas-ipam
+spec:
+  replicas: 2
+  # RollingUpdate, not Recreate: the standby is already warm, so an upgrade
+  # costs one leadership handover rather than a window with nothing running.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: atlas-ipam
+  template:
+    metadata:
+      labels:
+        app: atlas-ipam
+    spec:
+      # Spread the replicas: losing one node should not take both, which
+      # would leave nothing serving until the lease expires.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: atlas-ipam
+      containers:
+        - name: ipam-server
+          image: atlas-ipam:dev
+          imagePullPolicy: IfNotPresent
+          # No -dsn and no -identity here on purpose: both are defaulted
+          # from the environment below. The DSN carries a password and an
+          # argument would be visible in the pod spec, and the identity has
+          # to differ per replica, which a shared pod template cannot do.
+          args:
+            - -listen=:9500
+            - -health-listen=:9501
+            - -store=postgres
+            - -leader-election
+            - -lease-ttl=15s
+            - -auth=mtls
+            - -tls-cert=/certs/tls.crt
+            - -tls-key=/certs/tls.key
+            - -tls-client-ca=/client-ca/ca.crt
+          env:
+            - name: ATLAS_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: atlas-ipam-db
+                  key: dsn
+            # -identity must be unique per replica and stable for the life
+            # of the process; two replicas sharing one would each mistake
+            # the other's lease for their own. The pod name is both.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          ports:
+            - containerPort: 9500
+              name: https
+            - containerPort: 9501
+              name: health
+          # Probes go to the plaintext health port, NOT to the API port.
+          # The API requires a client certificate and kubelet has none, so
+          # an httpGet against :9500 fails the handshake for the leader
+          # exactly as it does for a standby -- every replica stays
+          # NotReady and the Service ends up with no endpoints at all.
+          # That mistake is silent: the pods just look unhealthy.
+          #
+          # Readiness is /livez (process health), NOT /readyz (leadership),
+          # even though leader-only routing is what we would prefer. Gating
+          # readiness on leadership does not work under a Deployment:
+          #
+          #   * Exactly one replica is ever Ready, so availableReplicas is
+          #     stuck at 1 of 2. The Deployment never reports complete and
+          #     `kubectl rollout status` hangs forever, with nothing wrong.
+          #   * A rolling update deadlocks. maxUnavailable: 1 means one
+          #     replica must stay available, so the old leader cannot be
+          #     terminated until the new pod is Ready -- and the new pod
+          #     cannot become leader until the old one releases the lease.
+          #
+          # So both replicas are endpoints, and leader routing falls to the
+          # protocol instead: a standby answers 503 with Retry-After, which
+          # the OKEP contract already requires clients to retry. A caller
+          # that lands on the standby retries and reaches the leader.
+          #
+          # /readyz is still served, for infrastructure that can do a
+          # leader-aware health check without these constraints -- an
+          # external load balancer, as the kind environment's haproxy does.
+          readinessProbe:
+            httpGet:
+              path: /livez
+              port: health
+            periodSeconds: 2
+            failureThreshold: 2
+          # Liveness must NOT track leadership. A standby is healthy; it is
+          # simply not the leader. Restarting it on that basis would turn a
+          # working warm spare into a crash loop and leave nothing able to
+          # take over. /livez answers while the process is up and says
+          # nothing about who leads.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: health
+            periodSeconds: 10
+          volumeMounts:
+            - name: serving-cert
+              mountPath: /certs
+              readOnly: true
+            - name: client-ca
+              mountPath: /client-ca
+              readOnly: true
+      volumes:
+        # On OCP this can be filled in by service-serving certificates (the
+        # service.beta.openshift.io/serving-cert-secret-name annotation on
+        # the Service); elsewhere by cert-manager or your own PKI.
+        - name: serving-cert
+          secret:
+            secretName: atlas-ipam-serving-cert
+        # The CA every client certificate must chain to. Note that identity
+        # here is the certificate's Common Name, so whoever can issue from
+        # this CA can mint any cluster's identity -- see the PoC's open
+        # questions on certificate issuance before reusing a shared CA.
+        - name: client-ca
+          configMap:
+            name: atlas-ipam-client-ca
