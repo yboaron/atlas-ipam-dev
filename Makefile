@@ -6,13 +6,46 @@ IMAGE  ?= atlas-ipam:dev
 CONTRACT_COMMIT := eff49d1be800fad372dade3d290255a4fe35a665
 CONTRACT_URL    := https://raw.githubusercontent.com/ovn-kubernetes/ovn-kubernetes/$(CONTRACT_COMMIT)/docs/okeps/okep-6831-external-ipam-plugin/openapi.yaml
 
-.PHONY: build test vet fmt lint contract-check contract-check-upstream image kind-deploy run clean
+PG_CONTAINER ?= atlas-pg-test
+PG_IMAGE     ?= postgres:17-alpine
+PG_PORT      ?= 55432
+PG_DSN       ?= postgres://atlas:test@127.0.0.1:$(PG_PORT)/atlas?sslmode=disable
+
+.PHONY: build test test-postgres vet fmt lint contract-check contract-check-upstream image kind-deploy run clean pg-up pg-down
 
 build:
 	CGO_ENABLED=0 go build -o $(BINARY) ./cmd/ipam-server
 
+# Note: the PostgreSQL store and the leader election are SKIPPED here,
+# because they need a server and ATLAS_TEST_POSTGRES_DSN is unset. Use
+# `make test-postgres` to run them -- which is the whole HA story, so it is
+# worth running before trusting a green `make test`.
 test:
 	go test -race ./...
+
+# Everything, including the PostgreSQL and leader-election suites, against a
+# throwaway server. Needs Docker.
+test-postgres: pg-up
+	ATLAS_TEST_POSTGRES_DSN='$(PG_DSN)' go test -race -count=1 ./...
+	@$(MAKE) --no-print-directory pg-down
+
+pg-up:
+	@if ! docker ps --format '{{.Names}}' | grep -qx '$(PG_CONTAINER)'; then \
+		docker rm -f '$(PG_CONTAINER)' >/dev/null 2>&1 || true; \
+		echo "Starting $(PG_CONTAINER) on :$(PG_PORT)..."; \
+		docker run -d --name '$(PG_CONTAINER)' \
+			-e POSTGRES_USER=atlas -e POSTGRES_PASSWORD=test -e POSTGRES_DB=atlas \
+			-p '127.0.0.1:$(PG_PORT):5432' '$(PG_IMAGE)' >/dev/null; \
+		for i in $$(seq 1 60); do \
+			docker exec '$(PG_CONTAINER)' pg_isready -U atlas -d atlas >/dev/null 2>&1 && break; \
+			sleep 1; \
+		done; \
+	fi
+	@docker exec '$(PG_CONTAINER)' pg_isready -U atlas -d atlas >/dev/null \
+		|| (echo "$(PG_CONTAINER) did not become ready" >&2; exit 1)
+
+pg-down:
+	@docker rm -f '$(PG_CONTAINER)' >/dev/null 2>&1 || true
 
 vet:
 	go vet ./...

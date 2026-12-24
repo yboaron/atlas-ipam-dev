@@ -14,7 +14,7 @@ import (
 func TestStateSurvivesRestart(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "ipam.db")
-	open := func() (*service.Service, *store.SQLite) {
+	open := func() (*service.Service, store.Store) {
 		st, err := store.OpenSQLite(path)
 		if err != nil {
 			t.Fatal(err)
