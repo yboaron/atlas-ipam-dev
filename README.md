@@ -3,7 +3,8 @@
 A small HTTP/JSON IPAM server implementing the **plugin side** of OKEP-6831
 (OVN-Kubernetes external IPAM) for primary Layer2 CUDNs. The wire contract is
 frozen in [`api/openapi.yaml`](api/openapi.yaml); see [CONTRACT.md](CONTRACT.md)
-for the pinned upstream commit and implementation choices.
+for the pinned upstream commit and implementation choices, and
+[docs/open-issues.md](docs/open-issues.md) for known gaps in this server.
 
 Layout:
 
